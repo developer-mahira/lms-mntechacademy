@@ -1,0 +1,272 @@
+'use server';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { getProfile, requireRole } from '@/lib/auth';
+import { classSchema } from '@/lib/validation';
+import { studentLoginSchema,staffLoginSchema,studentSignupSchema,studentPasswordResetSchema } from '@/lib/validation';
+import { hasSupabaseConfig } from '@/lib/supabase/config';
+
+export async function loginStudent(form: FormData) {
+  if(!hasSupabaseConfig())redirect('/login?error=setup');
+  const email=String(form.get('email')||'').trim().toLowerCase(), password=String(form.get('password')||'');
+  if(!studentLoginSchema.safeParse({email,password}).success) redirect('/login?error=invalid');
+  const admin=createAdminClient();
+  const [{data:allowed,error:limitError},{data:p}]=await Promise.all([
+    admin.rpc('consume_login_attempt',{target_email:email}),
+    admin.from('profiles').select('id,role,status').eq('email',email).maybeSingle()
+  ]);
+  if(limitError||!allowed) redirect('/login?error=invalid');
+  const supabase=await createClient();
+  if(!p || p.role!=='student' || p.status!=='active') { await admin.rpc('record_login_failure',{target_email:email}); redirect('/login?error=invalid'); }
+  const {error}=await supabase.auth.signInWithPassword({email,password});
+  if(error) { await admin.rpc('record_login_failure',{target_email:email}); redirect('/login?error=invalid'); }
+  await Promise.all([
+    admin.rpc('clear_login_attempt',{target_email:email}),
+    admin.from('activity_logs').insert({user_id:p.id,action:'login',meta:{role:'student'}})
+  ]);
+  redirect('/student');
+}
+export async function resetStudentPassword(form:FormData) {
+  if(!hasSupabaseConfig())return {error:'Portal setup is incomplete. Please contact an administrator.'};
+  const values={applicationId:String(form.get('application_id')||'').trim().toUpperCase(),email:String(form.get('email')||'').trim().toLowerCase(),password:String(form.get('password')||''),confirmPassword:String(form.get('confirm_password')||'')};
+  const parsed=studentPasswordResetSchema.safeParse(values);
+  if(!parsed.success)return {error:parsed.error.issues[0]?.message||'Please enter valid password details.'};
+
+  const admin=createAdminClient();
+  const {data:allowed,error:limitError}=await admin.rpc('consume_login_attempt',{target_email:parsed.data.email});
+  if(limitError||!allowed)return {error:'Too many attempts. Please wait a few minutes and try again.'};
+  const {data:enrollment,error:enrollmentError}=await admin.from('enrollments').select('application_id,email,portal_user_id').eq('application_id',parsed.data.applicationId).maybeSingle();
+  if(enrollmentError||!enrollment||!enrollment.portal_user_id||enrollment.email?.trim().toLowerCase()!==parsed.data.email){
+    await admin.rpc('record_login_failure',{target_email:parsed.data.email});
+    return {error:'Application ID and enrollment email do not match, or no student portal account is linked yet.'};
+  }
+  const {data:profile,error:profileError}=await admin.from('profiles').select('id,role,status,email,application_id').eq('id',enrollment.portal_user_id).maybeSingle();
+  if(profileError||!profile||profile.role!=='student'||profile.status!=='active'||profile.application_id!==enrollment.application_id||profile.email.trim().toLowerCase()!==parsed.data.email){
+    await admin.rpc('record_login_failure',{target_email:parsed.data.email});
+    return {error:'Application ID and enrollment email do not match, or no student portal account is linked yet.'};
+  }
+  const {data:authRecord,error:authError}=await admin.auth.admin.getUserById(profile.id);
+  if(authError||!authRecord.user||authRecord.user.email?.trim().toLowerCase()!==parsed.data.email){
+    await admin.rpc('record_login_failure',{target_email:parsed.data.email});
+    return {error:'Unable to verify your student account. Please contact the academy administrator.'};
+  }
+  const {error:updateError}=await admin.auth.admin.updateUserById(profile.id,{password:parsed.data.password});
+  if(updateError)return {error:'Unable to update your password right now. Please try again shortly.'};
+  // Verify the newly set password through the same public Auth flow used by login.
+  // This also establishes the student session, so the recovery form can take them
+  // straight into the portal instead of sending them back to a possibly stale login.
+  const supabase=await createClient();
+  const {error:signInError}=await supabase.auth.signInWithPassword({email:parsed.data.email,password:parsed.data.password});
+  if(signInError)return {error:'Your password was updated, but automatic sign-in failed. Please sign in manually or contact an administrator.'};
+  await admin.rpc('clear_login_attempt',{target_email:parsed.data.email});
+  await admin.from('activity_logs').insert({user_id:profile.id,action:'student_password_reset',meta:{role:'student'}});
+  return {success:true,message:'Password updated successfully. Redirecting to your portal…',redirectTo:'/student'};
+}
+export async function registerStudent(form:FormData) {
+  if(!hasSupabaseConfig())return {error:'Portal setup is incomplete. Add the three Supabase values to .env.local and restart the app.'};
+  const values={applicationId:String(form.get('application_id')||'').trim().toUpperCase(),email:String(form.get('email')||'').trim().toLowerCase(),batchId:String(form.get('batch_id')||''),password:String(form.get('password')||''),confirmPassword:String(form.get('confirm_password')||'')};
+  const parsed=studentSignupSchema.safeParse(values);
+  if(!parsed.success)return {error:parsed.error.issues[0]?.message||'Signup details are invalid.'};
+  const admin=createAdminClient();
+  const [{data:enrollment},{data:batch}]=await Promise.all([
+    admin.from('enrollments').select('id,application_id,email,full_name,status,portal_user_id').eq('application_id',parsed.data.applicationId).maybeSingle(),
+    admin.from('batches').select('id').eq('id',parsed.data.batchId).eq('is_active',true).maybeSingle()
+  ]);
+  if(!enrollment||!enrollment.email||enrollment.email.trim().toLowerCase()!==parsed.data.email)return {error:'Your Application ID and enrollment email do not match our records.'};
+  if(enrollment.portal_user_id)return {error:'A portal account is already linked to this Application ID. Please sign in or contact an administrator.'};
+  if(['rejected','cancelled','withdrawn'].includes(String(enrollment.status||'').trim().toLowerCase()))return {error:'This enrollment is not eligible for portal access. Please contact the academy administrator.'};
+  if(!batch)return {error:'Select an available active batch.'};
+  const userMetadata={application_id:enrollment.application_id,batch_id:batch.id};
+  let userId:string;
+  let createdByThisRequest=true;
+  const {data:created,error:createError}=await admin.auth.admin.createUser({
+    email:parsed.data.email,
+    password:parsed.data.password,
+    email_confirm:true,
+    user_metadata:userMetadata,
+  });
+  if(createError||!created.user){
+    const message=createError?.message.toLowerCase()||'';
+    if(!message.includes('already')&&!message.includes('registered')&&!message.includes('duplicate')){
+      return {error:'Unable to create your portal account right now. Please try again or contact an administrator.'};
+    }
+
+    // Earlier email-confirmation attempts may have left an unlinked Auth user.
+    // Reuse only an account that has no portal profile; never overwrite staff/student accounts.
+    let existingUser:null|{id:string;email?:string|null}=null;
+    for(let page=1;page<=20&&!existingUser;page++){
+      const {data:userPage,error:userListError}=await admin.auth.admin.listUsers({page,perPage:1000});
+      if(userListError)return {error:'An existing pending account was found for this email. Please ask an administrator to link it.'};
+      existingUser=userPage.users.find(user=>user.email?.trim().toLowerCase()===parsed.data.email)||null;
+      if(userPage.users.length<1000)break;
+    }
+    if(!existingUser)return {error:'A portal account already exists with this email. Please sign in or contact an administrator.'};
+    const {data:existingProfile}=await admin.from('profiles').select('id,role').eq('id',existingUser.id).maybeSingle();
+    if(existingProfile)return {error:'This email is already linked to an active portal account. Please sign in or contact an administrator.'};
+    const {error:updateError}=await admin.auth.admin.updateUserById(existingUser.id,{
+      password:parsed.data.password,
+      email_confirm:true,
+      user_metadata:userMetadata,
+    });
+    if(updateError)return {error:'Unable to update the existing pending account. Please contact an administrator.'};
+    userId=existingUser.id;
+    createdByThisRequest=false;
+  }else{
+    userId=created.user.id;
+  }
+
+  const {error:linkError}=await admin.rpc('complete_student_registration',{
+    p_user_id:userId,
+    p_application_id:enrollment.application_id,
+    p_batch_id:batch.id,
+  });
+  if(linkError){
+    if(createdByThisRequest)await admin.auth.admin.deleteUser(userId);
+    return {error:'Account created, but enrollment linking failed. Please contact an administrator to verify your Application ID and batch.'};
+  }
+
+  // Admin createUser sends no email. Create a browser session immediately so the
+  // student can start using the portal without SMTP or an email-confirmation link.
+  const supabase=await createClient();
+  const {error:signInError}=await supabase.auth.signInWithPassword({email:parsed.data.email,password:parsed.data.password});
+  if(signInError)return {success:true,message:'Account created successfully. Please sign in using your email and password.'};
+  await admin.from('activity_logs').insert({user_id:userId,action:'signup',meta:{role:'student',application_id:enrollment.application_id}});
+  redirect('/student');
+}
+export async function loginStaff(form: FormData) { return authenticateStaff(form); }
+export async function loginAdmin(form: FormData) { return authenticateStaff(form,'admin'); }
+export async function loginTeacher(form: FormData) { return authenticateStaff(form,'teacher'); }
+async function authenticateStaff(form:FormData,expectedRole?:'admin'|'teacher') {
+  const errorPath=expectedRole?`/${expectedRole}/login?error=`:'/login?tab=staff&error=';
+  if(!hasSupabaseConfig())redirect(`${errorPath}setup`);
+  const email=String(form.get('email')||'').trim().toLowerCase(), password=String(form.get('password')||'');
+  if(!staffLoginSchema.safeParse({email,password}).success) redirect(`${errorPath}invalid`);
+  const admin=createAdminClient();
+  const [{data:allowed,error:limitError},{data:profile}]=await Promise.all([
+    admin.rpc('consume_login_attempt',{target_email:email}),
+    admin.from('profiles').select('id,role,status').eq('email',email).maybeSingle()
+  ]);
+  if(limitError||!allowed) redirect(`${errorPath}invalid`);
+  if(!profile || profile.role==='student' || profile.status!=='active' || (expectedRole&&profile.role!==expectedRole)) {
+    await admin.rpc('record_login_failure',{target_email:email});
+    redirect(`${errorPath}invalid`);
+  }
+  const supabase=await createClient(); const {data,error}=await supabase.auth.signInWithPassword({email,password});
+  if(error || !data.user) { await admin.rpc('record_login_failure',{target_email:email}); redirect(`${errorPath}invalid`); }
+  if(profile.id!==data.user.id) { await supabase.auth.signOut(); await admin.rpc('record_login_failure',{target_email:email}); redirect(`${errorPath}invalid`); }
+  await Promise.all([
+    admin.rpc('clear_login_attempt',{target_email:email}),
+    admin.from('activity_logs').insert({user_id:data.user.id,action:'login',meta:{role:profile.role}})
+  ]);
+  redirect(`/${profile.role}`);
+}
+export async function logout() { const supabase=await createClient(); await supabase.auth.signOut(); redirect('/login'); }
+export async function saveClass(form: FormData) {
+  const result=await getProfile();
+  if(!result) return {error:'Sign in required'};
+  const {supabase,profile}=result;
+  if(profile.force_password_change) redirect('/change-password');
+  const localTime=String(form.get('scheduled_at')||''); const scheduledAt=/([zZ]|[+-]\d\d:\d\d)$/.test(localTime)?localTime:`${localTime}:00+05:00`;
+  const parsed=classSchema.safeParse({title:form.get('title'),scheduled_at:scheduledAt,meeting_link:form.get('meeting_link'),batch_id:form.get('batch_id'),status:form.get('status')||'upcoming'});
+  if(!parsed.success) return {error:'Check the class details and meeting link.'};
+  if(profile.role==='teacher') { const {data:b}=await supabase.from('batches').select('id').eq('id',parsed.data.batch_id).eq('teacher_id',profile.id).maybeSingle(); if(!b) return {error:'You can only manage classes for your batches.'}; }
+  if(profile.role!=='admin' && profile.role!=='teacher') return {error:'Not authorized'};
+  const id=String(form.get('id')||''); const payload={...parsed.data,created_by:profile.id};
+  const {error}=id?await supabase.from('classes').update(payload).eq('id',id):await supabase.from('classes').insert(payload);
+  if(error) return {error:error.message};
+  await createAdminClient().from('activity_logs').insert({user_id:profile.id,action:id?'class_link_changed':'class_created',meta:{batch_id:payload.batch_id,title:payload.title}});
+  revalidatePath('/admin'); revalidatePath('/teacher'); revalidatePath('/student'); return {success:true};
+}
+export async function deleteClass(form:FormData) { const result=await getProfile();if(!result||!['admin','teacher'].includes(result.profile.role))return {error:'Not authorized'};if(result.profile.force_password_change)redirect('/change-password');const {supabase,profile}=result;const id=String(form.get('id')||'');const {error}=await supabase.from('classes').delete().eq('id',id);if(error)return {error:error.message};await createAdminClient().from('activity_logs').insert({user_id:profile.id,action:'class_deleted',meta:{class_id:id}});revalidatePath('/admin');revalidatePath('/teacher');revalidatePath('/student');return {success:true}; }
+export async function createBatch(form:FormData) { const {supabase}=await requireRole('admin'); const name=String(form.get('name')||'').trim().slice(0,100),description=String(form.get('description')||'').trim().slice(0,500),monthly_fee=Number(form.get('monthly_fee')||0); if(!name||!Number.isFinite(monthly_fee)||monthly_fee<0)return {error:'Enter a valid batch name and fee.'}; const {error}=await supabase.from('batches').insert({name,description,monthly_fee}); if(error)return {error:error.message}; revalidatePath('/admin');revalidatePath('/signup');return {success:true}; }
+export async function deleteBatch(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||'');const {error}=await supabase.from('batches').delete().eq('id',id);if(error)return {error:'This batch still has payment records or could not be deleted. Deactivate it instead.'};revalidatePath('/admin');revalidatePath('/signup');return {success:true}; }
+export async function setBatchActive(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),active=String(form.get('active'))==='true'; const {error}=await supabase.from('batches').update({is_active:active}).eq('id',id); if(error)return {error:error.message}; revalidatePath('/admin');revalidatePath('/signup');revalidatePath('/teacher');return {success:true}; }
+export async function setBatchFee(form:FormData) { const {supabase}=await requireRole('admin');const id=String(form.get('id')||''),fee=Number(form.get('monthly_fee'));if(!id||!Number.isFinite(fee)||fee<0||fee>100000000)return {error:'Enter a valid monthly fee.'};const {error}=await supabase.from('batches').update({monthly_fee:fee}).eq('id',id);if(error)return {error:error.message};revalidatePath('/admin');revalidatePath('/student');return {success:true}; }
+export async function assignTeacher(form:FormData) { const {supabase}=await requireRole('admin'); const batch=String(form.get('batch_id')||''),teacher=String(form.get('teacher_id')||'')||null;if(teacher){const {data:t}=await supabase.from('profiles').select('id').eq('id',teacher).eq('role','teacher').eq('status','active').maybeSingle();if(!t)return {error:'Choose an active teacher account.'};}const {error}=await supabase.from('batches').update({teacher_id:teacher}).eq('id',batch); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/teacher'); return {success:true}; }
+export async function assignStudentBatch(form:FormData) { const {supabase}=await requireRole('admin'); const student=String(form.get('student_id')||''),batch=String(form.get('batch_id')||'')||null;if(batch){const {data:b}=await supabase.from('batches').select('id').eq('id',batch).eq('is_active',true).maybeSingle();if(!b)return {error:'Choose an active batch.'};}const {error}=await supabase.from('profiles').update({batch_id:batch}).eq('id',student).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/student');revalidatePath('/teacher'); return {success:true}; }
+export async function setStudentAccess(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),access=String(form.get('access')||''); if(!['true','false','auto'].includes(access))return {error:'Invalid access setting.'}; const {error}=await supabase.from('profiles').update({allow_class_links:access==='auto'?null:access==='true'}).eq('id',id).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/student'); return {success:true}; }
+export async function setStudentStatus(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),status=String(form.get('status')||''); if(!['active','suspended'].includes(status))return {error:'Invalid student status.'}; const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); return {success:true}; }
+export async function resetUserPassword(form:FormData) { const {profile}=await requireRole('admin'); const id=String(form.get('id')||''); const admin=createAdminClient(); const password=`MN-${crypto.randomUUID().slice(0,8)}aA!`; const {data,error}=await admin.auth.admin.updateUserById(id,{password}); if(error||!data.user)return {error:error?.message||'Password reset failed.'}; await admin.from('profiles').update({force_password_change:true}).eq('id',id); await admin.from('activity_logs').insert({user_id:profile.id,action:'password_reset',meta:{target_user:id}}); revalidatePath('/admin'); return {success:true,credentials:{email:data.user.email||'',password,application_id:null}}; }
+export async function updateAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||''),name=String(form.get('full_name')||'').trim().slice(0,120),email=String(form.get('email')||'').trim().toLowerCase(),phone=String(form.get('phone')||'').trim().slice(0,40);if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'Enter a valid name and email.'};const admin=createAdminClient();const {data:old}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!old||old.role==='admin')return {error:'That account cannot be edited here.'};const {data:duplicate}=await admin.from('profiles').select('id').eq('email',email).neq('id',id).maybeSingle();if(duplicate)return {error:'That email is already used by another account.'};const {error:authError}=await admin.auth.admin.updateUserById(id,{email,email_confirm:true,user_metadata:{full_name:name}});if(authError)return {error:authError.message};const {error}=await admin.from('profiles').update({full_name:name,email,phone}).eq('id',id);if(error)return {error:error.message};await admin.from('activity_logs').insert({user_id:profile.id,action:'account_updated',meta:{target_user:id}});revalidatePath('/admin');return {success:true}; }
+export async function deleteAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||'');const admin=createAdminClient();const {data:target}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!target||target.role==='admin')return {error:'That account cannot be deleted here.'};const {data:payments}=await admin.from('fee_payments').select('screenshot_path').eq('student_id',id);if(payments?.length)await admin.storage.from('fee-screenshots').remove(payments.map(p=>p.screenshot_path));await admin.from('activity_logs').insert({user_id:profile.id,action:'account_deleted',meta:{target_user:id,role:target.role}});const {error}=await admin.auth.admin.deleteUser(id);if(error)return {error:error.message};revalidatePath('/admin');return {success:true}; }
+export async function setTeacherStatus(form:FormData) { const {supabase}=await requireRole('admin');const id=String(form.get('id')||''),status=String(form.get('status')||'');if(!['active','suspended'].includes(status))return {error:'Invalid teacher status.'};const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','teacher');if(error)return {error:error.message};revalidatePath('/admin');revalidatePath('/teacher');return {success:true}; }
+export async function setAttendanceStatus(form:FormData) {
+ const {profile}=await requireRole('admin');
+ const classId=String(form.get('class_id')||''),studentId=String(form.get('student_id')||''),status=String(form.get('status')||'');
+ if(!classId||!studentId||!['present','absent'].includes(status))return {error:'Choose a valid attendance status.'};
+ const admin=createAdminClient();
+ const [{data:klass},{data:student}]=await Promise.all([
+  admin.from('classes').select('id,batch_id,scheduled_at').eq('id',classId).maybeSingle(),
+  admin.from('profiles').select('id,batch_id,role,created_at').eq('id',studentId).maybeSingle()
+ ]);
+ if(!klass||!student||student.role!=='student'||student.batch_id!==klass.batch_id||new Date(student.created_at)>new Date(klass.scheduled_at))return {error:'This student is not enrolled in the selected class batch.'};
+ const {error}=await admin.from('attendance').upsert({class_id:classId,student_id:studentId,attendance_status:status,joined_at:status==='present'?new Date().toISOString():klass.scheduled_at},{onConflict:'class_id,student_id'});
+ if(error)return {error:error.message};
+ await admin.from('activity_logs').insert({user_id:profile.id,action:'attendance_corrected',meta:{class_id:classId,student_id:studentId,status}});
+ revalidatePath('/admin');revalidatePath('/student');revalidatePath('/teacher');
+ return {success:true,message:`Attendance marked ${status}.`};
+}
+export async function reviewPayment(form: FormData) {
+  const {supabase,profile}=await requireRole('admin');
+  const id=String(form.get('id')||''), status=String(form.get('status')||''), note=String(form.get('note')||'').slice(0,500);
+  if(!id || !['approved','rejected'].includes(status)) return {error:'Invalid review.'};
+  const {error}=await supabase.from('fee_payments').update({status,admin_note:note,reviewed_by:profile.id,reviewed_at:new Date().toISOString()}).eq('id',id);
+  if(error) return {error:error.message};
+  await supabase.from('activity_logs').insert({user_id:profile.id,action:`payment_${status}`,meta:{payment_id:id,note}}); revalidatePath('/admin'); revalidatePath('/student'); return {success:true};
+}
+export async function preparePaymentUpload(month:string,mime:string) {
+  const {supabase,profile}=await requireRole('student');
+  if(!profile.batch_id)return {error:'Your account is not assigned to a batch.'};
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||!['image/jpeg','image/png','image/webp'].includes(mime))return {error:'Choose a valid month and a JPG, PNG or WEBP image.'};
+  const {data:old}=await supabase.from('fee_payments').select('id,status').eq('student_id',profile.id).eq('batch_id',profile.batch_id).eq('month',month).maybeSingle();
+  if(old&&old.status!=='rejected')return {error:'A payment for this month is already under review or approved.'};
+  const ext=mime==='image/jpeg'?'jpg':mime==='image/png'?'png':'webp',path=`${profile.id}/${month}/${crypto.randomUUID()}.${ext}`;
+  const {data,error}=await createAdminClient().storage.from('fee-screenshots').createSignedUploadUrl(path);
+  if(error||!data)return {error:error?.message||'Could not prepare the secure upload.'};
+  return {success:true,path,token:data.token};
+}
+export async function submitPaymentUpload(month:string,path:string) {
+  const {supabase,profile}=await requireRole('student');
+  if(!profile.batch_id)return {error:'Your account is not assigned to a batch.'};
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||!new RegExp(`^${profile.id}/${month}/[a-f0-9-]+\\.(jpg|png|webp)$`).test(path))return {error:'Invalid payment upload.'};
+  const {data:old}=await supabase.from('fee_payments').select('id,status').eq('student_id',profile.id).eq('batch_id',profile.batch_id).eq('month',month).maybeSingle();
+  if(old&&old.status!=='rejected')return {error:'A payment for this month is already under review or approved.'};
+  const admin=createAdminClient(); const {data:metadata,error:infoError}=await admin.storage.from('fee-screenshots').info(path);
+  if(infoError||!metadata||typeof metadata.size!=='number'||metadata.size>10*1024*1024||!['image/jpeg','image/png','image/webp'].includes(metadata.contentType||''))return {error:'Receipt validation failed. Upload a JPG, PNG or WEBP image up to 10 MB.'};
+  const {data:file,error:downloadError}=await admin.storage.from('fee-screenshots').download(path);
+  if(downloadError||!file)return {error:'Could not validate the uploaded receipt.'};
+  const bytes=new Uint8Array(await file.arrayBuffer()),ascii=(start:number,end:number)=>String.fromCharCode(...bytes.slice(start,end));
+  const signatureOk=metadata.contentType==='image/jpeg'?bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff:metadata.contentType==='image/png'?bytes.slice(0,8).join(',')==='137,80,78,71,13,10,26,10':metadata.contentType==='image/webp'?ascii(0,4)==='RIFF'&&ascii(8,12)==='WEBP':false;
+  if(!signatureOk)return {error:'The file contents do not match a supported image type.'};
+  const {data:batch}=await admin.from('batches').select('id,monthly_fee').eq('id',profile.batch_id).single();
+  if(!batch)return {error:'Your batch is unavailable.'};
+  if(old){const {data,error}=await admin.from('fee_payments').update({batch_id:batch.id,amount:batch.monthly_fee,screenshot_path:path,status:'pending',admin_note:'',reviewed_by:null,reviewed_at:null}).eq('id',old.id).eq('status','rejected').select('id');if(error||!data?.length)return {error:error?.message||'Could not update the rejected payment.'};}
+  else {const {error}=await admin.from('fee_payments').insert({student_id:profile.id,batch_id:batch.id,month,amount:batch.monthly_fee,screenshot_path:path,status:'pending',admin_note:''});if(error)return {error:error.message};}
+  await admin.from('activity_logs').insert({user_id:profile.id,action:'payment_submitted',meta:{month,batch_id:batch.id}});
+  revalidatePath('/student'); return {success:true};
+}
+export async function createUser(form:FormData) {
+ const {profile}=await requireRole('admin'); const admin=createAdminClient();
+ const name=String(form.get('full_name')||'').trim().slice(0,120), email=String(form.get('email')||'').trim().toLowerCase(), role=String(form.get('role')||''), batch=String(form.get('batch_id')||'')||null, phone=String(form.get('phone')||'').trim().slice(0,40);
+ if(!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !['teacher','admin'].includes(role)) return {error:'Enter a name, valid email and staff role. Student accounts must be linked through official enrollment signup.'};
+ if(role==='teacher'&&!batch) return {error:'Choose a batch for this teacher account.'};
+ if(role==='admin'&&batch)return {error:'Admin accounts are not assigned to a student batch.'};
+ if(batch){const {data:targetBatch,error:batchError}=await admin.from('batches').select('id,teacher_id,is_active').eq('id',batch).maybeSingle();if(batchError||!targetBatch||!targetBatch.is_active)return {error:'Choose an active batch.'};if(role==='teacher'&&targetBatch.teacher_id)return {error:'This batch already has a teacher. Assign the new teacher to another batch or change the batch assignment first.'};}
+ const temp=`MN-${crypto.randomUUID().slice(0,8)}aA!`;
+ const {data:user,error}=await admin.auth.admin.createUser({email,password:temp,email_confirm:true,user_metadata:{full_name:name,force_password_change:true}});
+ if(error || !user.user) return {error:error?.message||'Could not create account.'};
+ const application_id:string|null=null;
+ const {error:pe}=await admin.from('profiles').insert({id:user.user.id,full_name:name,email,role,application_id,batch_id:batch,phone,force_password_change:true});
+ if(pe) { await admin.auth.admin.deleteUser(user.user.id); return {error:pe.message}; }
+ if(role==='teacher'&&batch){const {data:assigned,error:assignError}=await admin.from('batches').update({teacher_id:user.user.id}).eq('id',batch).is('teacher_id',null).select('id').maybeSingle();if(assignError||!assigned){await admin.auth.admin.deleteUser(user.user.id);return {error:'Teacher account could not be assigned to that batch. Refresh the dashboard and try again.'};}}
+ await admin.from('activity_logs').insert({user_id:profile.id,action:'user_created',meta:{role,email,application_id}}); revalidatePath('/admin');revalidatePath('/teacher');
+ return {success:true,credentials:{email,password:temp,application_id}};
+}
+export async function changePassword(form:FormData) {
+ const result=await getProfile(); if(!result) redirect('/login'); const password=String(form.get('password')||'');
+ if(password.length<10) return {error:'Use at least 10 characters.'};
+ const {error}=await result.supabase.auth.updateUser({password}); if(error) return {error:error.message};
+ const admin=createAdminClient(); await admin.from('profiles').update({force_password_change:false}).eq('id',result.profile.id); await admin.from('activity_logs').insert({user_id:result.profile.id,action:'password_changed',meta:{}}); redirect(`/${result.profile.role}`);
+}
