@@ -33,6 +33,17 @@ export default async function ChangePassword() {
               placeholder="At least 10 characters"
             />
           </label>
+          <label>
+            Confirm new password
+            <input
+              name="confirm_password"
+              type="password"
+              minLength={10}
+              required
+              autoComplete="new-password"
+              placeholder="Enter the same password again"
+            />
+          </label>
         </ActionForm>
       </section>
     </main>

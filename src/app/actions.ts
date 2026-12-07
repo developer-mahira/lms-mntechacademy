@@ -188,7 +188,27 @@ export async function assignTeacher(form:FormData) { const {supabase}=await requ
 export async function assignStudentBatch(form:FormData) { const {supabase}=await requireRole('admin'); const student=String(form.get('student_id')||''),batch=String(form.get('batch_id')||'')||null;if(batch){const {data:b}=await supabase.from('batches').select('id').eq('id',batch).eq('is_active',true).maybeSingle();if(!b)return {error:'Choose an active batch.'};}const {error}=await supabase.from('profiles').update({batch_id:batch}).eq('id',student).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/student');revalidatePath('/teacher'); return {success:true}; }
 export async function setStudentAccess(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),access=String(form.get('access')||''); if(!['true','false','auto'].includes(access))return {error:'Invalid access setting.'}; const {error}=await supabase.from('profiles').update({allow_class_links:access==='auto'?null:access==='true'}).eq('id',id).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/student'); return {success:true}; }
 export async function setStudentStatus(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),status=String(form.get('status')||''); if(!['active','suspended'].includes(status))return {error:'Invalid student status.'}; const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); return {success:true}; }
-export async function resetUserPassword(form:FormData) { const {profile}=await requireRole('admin'); const id=String(form.get('id')||''); const admin=createAdminClient(); const password=`MN-${crypto.randomUUID().slice(0,8)}aA!`; const {data,error}=await admin.auth.admin.updateUserById(id,{password}); if(error||!data.user)return {error:error?.message||'Password reset failed.'}; await admin.from('profiles').update({force_password_change:true}).eq('id',id); await admin.from('activity_logs').insert({user_id:profile.id,action:'password_reset',meta:{target_user:id}}); revalidatePath('/admin'); return {success:true,credentials:{email:data.user.email||'',password,application_id:null}}; }
+export async function resetUserPassword(form:FormData) {
+ const {profile:adminProfile}=await requireRole('admin');
+ const id=String(form.get('id')||'');
+ if(!id)return {error:'Choose a valid account to reset.'};
+ const admin=createAdminClient();
+ const {data:target,error:targetError}=await admin.from('profiles').select('id,email,role').eq('id',id).maybeSingle();
+ if(targetError||!target||!['student','teacher'].includes(target.role))return {error:'That student or teacher account could not be found.'};
+ const password=`MN-${crypto.randomUUID().slice(0,12)}aA!`;
+ // Mark first so an Auth password update can never leave the user past the
+ // mandatory-change gate. Revert the flag if Auth rejects the reset.
+ const {error:flagError}=await admin.from('profiles').update({force_password_change:true}).eq('id',id).eq('role',target.role);
+ if(flagError)return {error:'Could not prepare the account for a temporary password. No password was changed.'};
+ const {data,error}=await admin.auth.admin.updateUserById(id,{password});
+ if(error||!data.user){
+  await admin.from('profiles').update({force_password_change:false}).eq('id',id).eq('role',target.role);
+  return {error:'Temporary password could not be set. The account password is unchanged.'};
+ }
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'password_reset',meta:{target_user:id,target_role:target.role}});
+ revalidatePath('/admin');
+ return {success:true,message:'Temporary password generated. It is shown once; the account holder must change it at next sign in.',credentials:{email:data.user.email||target.email,password,application_id:null}};
+}
 export async function updateAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||''),name=String(form.get('full_name')||'').trim().slice(0,120),email=String(form.get('email')||'').trim().toLowerCase(),phone=String(form.get('phone')||'').trim().slice(0,40);if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'Enter a valid name and email.'};const admin=createAdminClient();const {data:old}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!old||old.role==='admin')return {error:'That account cannot be edited here.'};const {data:duplicate}=await admin.from('profiles').select('id').eq('email',email).neq('id',id).maybeSingle();if(duplicate)return {error:'That email is already used by another account.'};const {error:authError}=await admin.auth.admin.updateUserById(id,{email,email_confirm:true,user_metadata:{full_name:name}});if(authError)return {error:authError.message};const {error}=await admin.from('profiles').update({full_name:name,email,phone}).eq('id',id);if(error)return {error:error.message};await admin.from('activity_logs').insert({user_id:profile.id,action:'account_updated',meta:{target_user:id}});revalidatePath('/admin');return {success:true}; }
 export async function deleteAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||'');const admin=createAdminClient();const {data:target}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!target||target.role==='admin')return {error:'That account cannot be deleted here.'};const {data:payments}=await admin.from('fee_payments').select('screenshot_path').eq('student_id',id);if(payments?.length)await admin.storage.from('fee-screenshots').remove(payments.map(p=>p.screenshot_path));await admin.from('activity_logs').insert({user_id:profile.id,action:'account_deleted',meta:{target_user:id,role:target.role}});const {error}=await admin.auth.admin.deleteUser(id);if(error)return {error:error.message};revalidatePath('/admin');return {success:true}; }
 export async function setTeacherStatus(form:FormData) { const {supabase}=await requireRole('admin');const id=String(form.get('id')||''),status=String(form.get('status')||'');if(!['active','suspended'].includes(status))return {error:'Invalid teacher status.'};const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','teacher');if(error)return {error:error.message};revalidatePath('/admin');revalidatePath('/teacher');return {success:true}; }
@@ -248,25 +268,62 @@ export async function submitPaymentUpload(month:string,path:string) {
   revalidatePath('/student'); return {success:true};
 }
 export async function createUser(form:FormData) {
- const {profile}=await requireRole('admin'); const admin=createAdminClient();
+ const {profile:adminProfile}=await requireRole('admin');
+ const admin=createAdminClient();
  const name=String(form.get('full_name')||'').trim().slice(0,120), email=String(form.get('email')||'').trim().toLowerCase(), role=String(form.get('role')||''), batch=String(form.get('batch_id')||'')||null, phone=String(form.get('phone')||'').trim().slice(0,40);
  if(!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !['teacher','admin'].includes(role)) return {error:'Enter a name, valid email and staff role. Student accounts must be linked through official enrollment signup.'};
  if(role==='teacher'&&!batch) return {error:'Choose a batch for this teacher account.'};
  if(role==='admin'&&batch)return {error:'Admin accounts are not assigned to a student batch.'};
  if(batch){const {data:targetBatch,error:batchError}=await admin.from('batches').select('id,teacher_id,is_active').eq('id',batch).maybeSingle();if(batchError||!targetBatch||!targetBatch.is_active)return {error:'Choose an active batch.'};if(role==='teacher'&&targetBatch.teacher_id)return {error:'This batch already has a teacher. Assign the new teacher to another batch or change the batch assignment first.'};}
- const temp=`MN-${crypto.randomUUID().slice(0,8)}aA!`;
+
+ // One email maps to one Supabase Auth identity. Never make a second login with
+ // the same email or silently convert a student/admin into a teacher.
+ const {data:existingProfile,error:profileLookupError}=await admin.from('profiles').select('id,role').eq('email',email).maybeSingle();
+ if(profileLookupError)return {error:'Could not check existing portal profiles. Please retry.'};
+ if(existingProfile)return {error:`This email already belongs to a ${existingProfile.role} portal account. Use another email for a separate account, or reset/manage the existing account from its dashboard section.`};
+
+ const temp=`MN-${crypto.randomUUID().slice(0,12)}aA!`;
+ let userId:string;
+ let createdAuthUser=false;
  const {data:user,error}=await admin.auth.admin.createUser({email,password:temp,email_confirm:true,user_metadata:{full_name:name,force_password_change:true}});
- if(error || !user.user) return {error:error?.message||'Could not create account.'};
+ if(user?.user){
+  userId=user.user.id;
+  createdAuthUser=true;
+ }else{
+  const message=error?.message.toLowerCase()||'';
+  if(!message.includes('already')&&!message.includes('registered')&&!message.includes('duplicate'))return {error:'Could not create the account. Please retry or contact support.'};
+  // Recover only an orphan Auth record with no portal profile. Keep it linked
+  // to the same identity; never delete or repurpose an existing portal user.
+  let existingAuthUser:null|{id:string;email?:string|null}=null;
+  for(let page=1;page<=20&&!existingAuthUser;page++){
+   const {data:userPage,error:listError}=await admin.auth.admin.listUsers({page,perPage:1000});
+   if(listError)return {error:'The email exists in Supabase Auth, but its account could not be verified. Confirm Vercel and the Supabase dashboard use the same project.'};
+   existingAuthUser=userPage.users.find(item=>item.email?.trim().toLowerCase()===email)||null;
+   if(userPage.users.length<1000)break;
+  }
+  if(!existingAuthUser)return {error:'This email is already registered in the Supabase project connected to the portal, but could not be found in the currently checked users list. Check the project URL in Vercel and Supabase Auth > Users.'};
+  const {data:linkedProfile,error:linkedProfileError}=await admin.from('profiles').select('id,role').eq('id',existingAuthUser.id).maybeSingle();
+  if(linkedProfileError)return {error:'This Auth account could not be checked safely. No account was changed.'};
+  if(linkedProfile)return {error:`This email is already linked to a ${linkedProfile.role} portal account. Reset its password from the account list, or use a different email for another role.`};
+  const {error:reuseError}=await admin.auth.admin.updateUserById(existingAuthUser.id,{password:temp,email_confirm:true,user_metadata:{full_name:name,force_password_change:true}});
+  if(reuseError)return {error:'An unlinked Auth account exists for this email, but could not be recovered. No existing account was deleted.'};
+  userId=existingAuthUser.id;
+ }
+
  const application_id:string|null=null;
- const {error:pe}=await admin.from('profiles').insert({id:user.user.id,full_name:name,email,role,application_id,batch_id:batch,phone,force_password_change:true});
- if(pe) { await admin.auth.admin.deleteUser(user.user.id); return {error:pe.message}; }
- if(role==='teacher'&&batch){const {data:assigned,error:assignError}=await admin.from('batches').update({teacher_id:user.user.id}).eq('id',batch).is('teacher_id',null).select('id').maybeSingle();if(assignError||!assigned){await admin.auth.admin.deleteUser(user.user.id);return {error:'Teacher account could not be assigned to that batch. Refresh the dashboard and try again.'};}}
- await admin.from('activity_logs').insert({user_id:profile.id,action:'user_created',meta:{role,email,application_id}}); revalidatePath('/admin');revalidatePath('/teacher');
- return {success:true,credentials:{email,password:temp,application_id}};
+ const {error:pe}=await admin.from('profiles').insert({id:userId,full_name:name,email,role,application_id,batch_id:batch,phone,force_password_change:true});
+ if(pe){if(createdAuthUser)await admin.auth.admin.deleteUser(userId);return {error:createdAuthUser?'Could not save the account profile. The new Auth user was rolled back.':'Could not link the existing Auth user to a profile. The Auth user was preserved; retry or contact support.'};}
+ if(role==='teacher'&&batch){const {data:assigned,error:assignError}=await admin.from('batches').update({teacher_id:userId}).eq('id',batch).is('teacher_id',null).select('id').maybeSingle();if(assignError||!assigned){await admin.from('profiles').delete().eq('id',userId);if(createdAuthUser)await admin.auth.admin.deleteUser(userId);return {error:'Teacher account could not be assigned to that batch. Refresh the dashboard and try again.'};}}
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'user_created',meta:{role,email,application_id,reused_unlinked_auth_user:!createdAuthUser}}); revalidatePath('/admin');revalidatePath('/teacher');
+ return {success:true,message:'Account created. Share this temporary password once; the teacher must replace it at first sign in.',credentials:{email,password:temp,application_id}};
 }
 export async function changePassword(form:FormData) {
- const result=await getProfile(); if(!result) redirect('/login'); const password=String(form.get('password')||'');
+ const result=await getProfile(); if(!result) redirect('/login'); const password=String(form.get('password')||''),confirmPassword=String(form.get('confirm_password')||'');
  if(password.length<10) return {error:'Use at least 10 characters.'};
+ if(password!==confirmPassword)return {error:'Passwords do not match.'};
  const {error}=await result.supabase.auth.updateUser({password}); if(error) return {error:error.message};
- const admin=createAdminClient(); await admin.from('profiles').update({force_password_change:false}).eq('id',result.profile.id); await admin.from('activity_logs').insert({user_id:result.profile.id,action:'password_changed',meta:{}}); redirect(`/${result.profile.role}`);
+ const admin=createAdminClient(); const {error:profileError}=await admin.from('profiles').update({force_password_change:false}).eq('id',result.profile.id);
+ if(profileError)return {error:'Password was changed, but account activation did not finish. Submit your new password again or contact an admin.'};
+ await admin.from('activity_logs').insert({user_id:result.profile.id,action:'password_changed',meta:{}});
+ return {success:true,message:'Password changed successfully.',redirectTo:`/${result.profile.role}`};
 }

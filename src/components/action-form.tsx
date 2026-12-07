@@ -53,7 +53,7 @@ export function ActionForm({
       } else if (result?.credentials) {
         setStatus('success');
         setCredentials(result.credentials);
-        setMessage('Credentials generated. Share them securely with the account holder.');
+        setMessage(result.message || 'Credentials generated. Share them securely with the account holder.');
         form.reset();
       } else if (result?.success) {
         setStatus('success');
