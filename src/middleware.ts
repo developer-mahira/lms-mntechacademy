@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { hasSupabaseConfig } from '@/lib/supabase/config';
+import { AUTH_COOKIE_MAX_AGE_SECONDS } from '@/lib/supabase/cookies';
 export async function middleware(request: NextRequest) {
   const path=request.nextUrl.pathname;
   if(path==='/admin/login'||path==='/teacher/login'){const response=NextResponse.next();response.headers.set('Cache-Control','private, no-store');return response;}
@@ -12,7 +13,7 @@ export async function middleware(request: NextRequest) {
       setAll(cookiesToSet: {name:string;value:string;options:CookieOptions}[]) {
         cookiesToSet.forEach(({name,value})=>request.cookies.set(name,value));
         response = NextResponse.next({ request });
-        cookiesToSet.forEach(({name,value,options})=>{const removing=value===''||options?.maxAge===0;response.cookies.set(name,value,{...options,httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:removing?0:43200,...(removing?{expires:new Date(0)}:{})});});
+        cookiesToSet.forEach(({name,value,options})=>{const removing=value===''||options?.maxAge===0;response.cookies.set(name,value,{...options,httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:removing?0:AUTH_COOKIE_MAX_AGE_SECONDS,...(removing?{expires:new Date(0)}:{})});});
       }
     }
   });

@@ -8,6 +8,7 @@ Role-based learning portal for MN Tech Academy. Built with Next.js App Router, T
 - **Teacher workspace:** assigned batches only, roster for those batches, class schedule/link management, and attendance for assigned students.
 - **Admin workspace:** academy overview, batch management, student/teacher/admin account management, linked student profile and official course/track corrections, course batch assignments, class scheduling, fee review, activity history, attendance correction/export.
 - **Authentication:** separate student, teacher and admin sign-in; public registration can create only a student profile linked to an official enrollment. Teacher and additional admin accounts are provisioned by an admin; the first admin is seeded separately.
+- **Persistent sessions:** auth cookies persist for one year and roll forward while the account is actively used; users can still end a session with **Log out**.
 - **Interface:** MN Tech Academy branding, responsive mobile navigation, light/dark themes, and sidebar navigation that focuses the selected dashboard section.
 - **Payments and attendance:** private receipt bucket, short-lived preview URLs, present/absent reports, and admin attendance corrections. A later real class join changes an absent record to present.
 
@@ -112,6 +113,7 @@ Staff sign in at `/teacher/login` and `/admin/login`. Admins create teacher and 
 - Public site browsers use only the anon/publishable key. The service-role key is limited to server code. Never create a public `SELECT USING (true)` policy for `enrollments`.
 - Existing website enrollment rows must be exported/imported before switching the website to the portal project. Changing environment variables does not copy data.
 - Dashboard middleware refreshes Auth sessions; protected pages and server actions check the user profile’s role/status. Teachers see only their assigned batches and student rosters.
+- Supabase Auth cookies use a persistent one-year max age, refreshed by middleware on dashboard visits. Review the Supabase project's Auth session lifetime settings if a shorter inactivity or absolute session limit is configured.
 - Students cannot query class meeting links directly. `student_classes()` returns safe class fields; the join route checks the account, batch, class state, and current-month payment before recording attendance and redirecting to the meeting.
 - Monthly fee periods use `Asia/Karachi`. Receipt screenshots accept JPG, PNG, and WEBP up to 10 MB, live in a private bucket, and use short-lived signed preview URLs.
 - Attendance reports derive absent rows for completed classes, or upcoming classes one hour after their scheduled time. Admins can correct a row; an actual subsequent join marks it present again. CSV export supports date, batch, student, and class filters and guards against spreadsheet formula injection.
