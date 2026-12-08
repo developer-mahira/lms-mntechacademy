@@ -10,7 +10,7 @@ Role-based learning portal for MN Tech Academy. Built with Next.js App Router, T
 - **Authentication:** separate student, teacher and admin sign-in; public registration can create only a student profile linked to an official enrollment. Teacher and additional admin accounts are provisioned by an admin; the first admin is seeded separately.
 - **Persistent sessions:** auth cookies persist for one year and roll forward while the account is actively used; users can still end a session with **Log out**.
 - **Interface:** MN Tech Academy branding, responsive mobile navigation, light/dark themes, and sidebar navigation that focuses the selected dashboard section.
-- **Payments and attendance:** private receipt bucket, short-lived preview URLs, present/absent reports, and admin attendance corrections. A later real class join changes an absent record to present.
+- **Payments and attendance:** private receipt bucket, short-lived preview URLs, present/absent reports, admin attendance corrections, and class timestamps consistently displayed in Pakistan time (PKT). A later real class join changes an absent record to present.
 
 ## Requirements
 
@@ -22,7 +22,7 @@ Role-based learning portal for MN Tech Academy. Built with Next.js App Router, T
 
 Use the Supabase project already configured for **MN Tech Academy Portal** as the shared database. Do not run the old official-website `supabase_schema.sql` unchanged: it grants anonymous users access to read all enrollment rows, including personal and emergency-contact details. The portal migration below creates the protected shared table and the registration-linking function.
 
-In that project’s **SQL Editor**, run the portal migrations in order:
+In that project’s **SQL Editor**, run migrations 001–006 in order:
 
 1. `supabase/migrations/001_init.sql`
 2. `supabase/migrations/002_table_grants.sql`
@@ -30,8 +30,9 @@ In that project’s **SQL Editor**, run the portal migrations in order:
 4. `supabase/migrations/004_attendance_report.sql`
 5. `supabase/migrations/005_manual_attendance_status.sql`
 6. `supabase/migrations/006_shared_enrollments.sql`
+7. `supabase/migrations/007_course_sequential_application_ids.sql`
 
-If earlier migrations have already been applied, run only the pending ones. Keep a database backup before applying production changes. `006_shared_enrollments.sql` creates `public.enrollments`, its owner/admin-only read policy, public insert-only policy, and `complete_student_registration` function. It does not copy records from the old website project.
+If earlier migrations have already been applied, run only the pending ones. Keep a database backup before applying production changes. `006_shared_enrollments.sql` creates `public.enrollments`, its owner/admin-only read policy, and `complete_student_registration`. For a fresh project, import/link any old enrollment records after 006, then run 007. On the already populated portal project, run 007 once as the next pending migration. It assigns course/year serial IDs, updates linked profile and Auth metadata IDs together, keeps a private old-to-new audit table, and installs the secure website submission RPC.
 
 ### Move existing enrollment records
 
@@ -40,9 +41,11 @@ Before changing the official website’s project URL:
 1. Export the existing `public.enrollments` rows from its current Supabase project as CSV and keep a private backup.
 2. Apply the portal migrations above. Import the CSV rows into the portal project’s `public.enrollments`, mapping the official fields by their existing column names. Leave the new `portal_user_id` empty for records that have not claimed a portal account.
 3. Confirm the imported Application IDs are unique and that email/application ID pairs match the source records. To link existing portal student accounts when exactly one enrollment matches their email, run `scripts/link-existing-enrollments.sql` in the portal project. It intentionally skips emails with multiple enrollment records or conflicting IDs; review those cases manually before linking.
-4. Do not delete or pause the old project until signup, profile access, and enrollment submission work against the shared project.
+4. Run `007_course_sequential_application_ids.sql` only after imported enrollment records and existing portal links are present. Do not delete or pause the old project until signup, profile access, and enrollment submission work against the shared project.
 
-The website generates IDs in the format `MNT-YYYY-RANDOM`; the portal preserves this official ID and does not generate another one. Course catalogue content remains on the official website. Portal batches are separate operational records created and assigned by an admin.
+Application IDs use `MN-YYYY-COURSE-####` (for example, `MN-2026-PY-0001`). Numbers increment independently by course and reset each year using Pakistan time; the course code keeps every ID unique across the academy. Migration 007 remaps existing enrollment IDs in submission order and updates each linked portal profile and Auth metadata. The old-to-new mapping is retained in `application_id_history` for admin audit. Students should use their newly assigned ID for signup and password recovery. Course catalogue content remains on the official website. Portal batches are separate operational records created and assigned by an admin.
+
+Course code mapping: `FE` Frontend, `BE` Backend, `PY` Python & Automation, `AI` Data Science & AI, `3D` 3D Automation, `MB` Flutter/Mobile, `GD` Graphic Design, and `WP` WordPress. The same course/year counter is concurrency-safe, so simultaneous submissions cannot receive the same number. In 2027, the next submission starts in that course’s `MN-2027-<CODE>-...` series.
 
 ### Secure website enrollment inserts
 
@@ -53,9 +56,9 @@ VITE_SUPABASE_URL=https://YOUR_PORTAL_PROJECT.supabase.co
 VITE_SUPABASE_ANON_KEY=YOUR_PORTAL_PUBLISHABLE_OR_ANON_KEY
 ```
 
-Update them in the website’s local environment and its hosting provider’s environment settings, then redeploy the website. Keep its other environment values. The website must insert without requesting the inserted row back (`insert(payload)`, with no `.select()`): the anonymous role is intentionally not allowed to read enrollment records. The public anon/publishable key is expected in a browser; never put a Supabase secret/service-role key in a `VITE_` variable or client code.
+Update them in the website’s local environment and its hosting provider’s environment settings, then redeploy the website. Keep its other environment values. After migration 007, `src/services/enrollment.js` calls `submit_public_enrollment` and receives only the generated ID; the function inserts the private row server-side and never returns student details. Anonymous users cannot select or directly insert into the enrollment table. The public anon/publishable key is expected in a browser; never put a Supabase secret/service-role key in a `VITE_` variable or client code.
 
-`src/services/enrollment.js` in the official website has been updated for this insert-only policy. If you deploy a different checkout, make the same `.insert([payload])` change there before switching its environment. The portal project URL and anon key are not credentials for admin access.
+The official website’s `src/services/enrollment.js` calls the RPC only after migration 007 is applied. If you deploy a different checkout, copy this RPC-based implementation there before switching its environment. The portal project URL and anon key are not credentials for admin access.
 
 ## Portal environment
 

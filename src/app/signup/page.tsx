@@ -96,7 +96,7 @@ export default async function Signup({
                     name="application_id"
                     autoComplete="off"
                     maxLength={20}
-                    placeholder="MNT-2026-ABC123"
+                    placeholder="MN-2026-PY-0001"
                     required
                   />
                 </label>
