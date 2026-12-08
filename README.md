@@ -6,7 +6,7 @@ Role-based learning portal for MN Tech Academy. Built with Next.js App Router, T
 
 - **Student workspace:** dashboard, private enrollment profile, admin-assigned batch, upcoming/live class links, monthly fee receipt submission, payment history, attendance and status history.
 - **Teacher workspace:** assigned batches only, roster for those batches, class schedule/link management, and attendance for assigned students.
-- **Admin workspace:** academy overview, batch management, student/teacher/admin account management, course batch assignments, class scheduling, fee review, activity history, attendance correction/export.
+- **Admin workspace:** academy overview, batch management, student/teacher/admin account management, linked student profile and official course/track corrections, course batch assignments, class scheduling, fee review, activity history, attendance correction/export.
 - **Authentication:** separate student, teacher and admin sign-in; public registration can create only a student profile linked to an official enrollment. Teacher and additional admin accounts are provisioned by an admin; the first admin is seeded separately.
 - **Interface:** MN Tech Academy branding, responsive mobile navigation, light/dark themes, and sidebar navigation that focuses the selected dashboard section.
 - **Payments and attendance:** private receipt bucket, short-lived preview URLs, present/absent reports, and admin attendance corrections. A later real class join changes an absent record to present.
@@ -132,5 +132,6 @@ scripts/                  First administrator seed utility
 - Add database changes as a new numbered migration; do not silently edit an already-applied production migration.
 - Keep `public.enrollments` field names aligned with the official website’s `buildInsertPayload()` in `src/services/enrollment.js`.
 - If the official enrollment form adds a field, add it to the table migration, its insert payload, and the Student **My profile** view. Keep private fields out of public `SELECT` policies.
+- Student account edits update both the portal profile and the linked official enrollment. Assigning a portal batch also synchronizes the enrollment course, track, and requested batch; existing payment records retain their original payment batch for financial history, while the admin fee view labels the student's current batch separately.
 - If changing student claim logic, preserve server-side enrollment checks and the atomic `complete_student_registration` call; client-side validation alone is not an authorization boundary. If email confirmation is restored, require a verified Auth email before linking the enrollment.
 - Course descriptions and public admission offerings live in the official website’s `src/data/courses.js`. Portal batches are created separately by admins and are used for student access, teachers, classes, fees, and attendance.

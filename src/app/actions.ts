@@ -185,7 +185,38 @@ export async function deleteBatch(form:FormData) { const {supabase}=await requir
 export async function setBatchActive(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),active=String(form.get('active'))==='true'; const {error}=await supabase.from('batches').update({is_active:active}).eq('id',id); if(error)return {error:error.message}; revalidatePath('/admin');revalidatePath('/signup');revalidatePath('/teacher');return {success:true}; }
 export async function setBatchFee(form:FormData) { const {supabase}=await requireRole('admin');const id=String(form.get('id')||''),fee=Number(form.get('monthly_fee'));if(!id||!Number.isFinite(fee)||fee<0||fee>100000000)return {error:'Enter a valid monthly fee.'};const {error}=await supabase.from('batches').update({monthly_fee:fee}).eq('id',id);if(error)return {error:error.message};revalidatePath('/admin');revalidatePath('/student');return {success:true}; }
 export async function assignTeacher(form:FormData) { const {supabase}=await requireRole('admin'); const batch=String(form.get('batch_id')||''),teacher=String(form.get('teacher_id')||'')||null;if(teacher){const {data:t}=await supabase.from('profiles').select('id').eq('id',teacher).eq('role','teacher').eq('status','active').maybeSingle();if(!t)return {error:'Choose an active teacher account.'};}const {error}=await supabase.from('batches').update({teacher_id:teacher}).eq('id',batch); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/teacher'); return {success:true}; }
-export async function assignStudentBatch(form:FormData) { const {supabase}=await requireRole('admin'); const student=String(form.get('student_id')||''),batch=String(form.get('batch_id')||'')||null;if(batch){const {data:b}=await supabase.from('batches').select('id').eq('id',batch).eq('is_active',true).maybeSingle();if(!b)return {error:'Choose an active batch.'};}const {error}=await supabase.from('profiles').update({batch_id:batch}).eq('id',student).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/student');revalidatePath('/teacher'); return {success:true}; }
+export async function assignStudentBatch(form:FormData) {
+ const {profile:adminProfile}=await requireRole('admin');
+ const studentId=String(form.get('student_id')||''),batchId=String(form.get('batch_id')||'')||null;
+ const admin=createAdminClient();
+ const {data:student,error:studentError}=await admin.from('profiles').select('id,application_id,batch_id,role').eq('id',studentId).maybeSingle();
+ if(studentError||!student||student.role!=='student')return {error:'Student account could not be found.'};
+ let batch:null|{id:string;name:string}=null;
+ if(batchId){
+  const {data,error}=await admin.from('batches').select('id,name,is_active').eq('id',batchId).maybeSingle();
+  if(error||!data||!data.is_active)return {error:'Choose an active batch.'};
+  batch={id:data.id,name:data.name};
+ }
+ let enrollment:null|{application_id:string;track:string|null;course:string|null;batch:string|null}=null;
+ if(student.application_id){
+  const {data,error}=await admin.from('enrollments').select('application_id,track,course,batch').eq('application_id',student.application_id).maybeSingle();
+  if(error)return {error:'Could not load the linked enrollment. No batch information was changed.'};
+  if(!data)return {error:'No official enrollment is linked to this student. No batch information was changed.'};
+  enrollment=data;
+ }
+ if(batch&&enrollment){
+  const {error}=await admin.from('enrollments').update({track:batch.name,course:batch.name,batch:batch.name}).eq('application_id',enrollment.application_id);
+  if(error)return {error:'The official enrollment course could not be updated. The student batch was not changed.'};
+ }
+ const {error:profileError}=await admin.from('profiles').update({batch_id:batch?.id||null}).eq('id',studentId).eq('role','student');
+ if(profileError){
+  if(batch&&enrollment)await admin.from('enrollments').update({track:enrollment.track,course:enrollment.course,batch:enrollment.batch}).eq('application_id',enrollment.application_id);
+  return {error:'The student batch could not be updated. The previous enrollment course was restored.'};
+ }
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'student_batch_assigned',meta:{student_id:studentId,previous_batch_id:student.batch_id,batch_id:batch?.id||null,enrollment_synced:Boolean(batch&&enrollment)}});
+ revalidatePath('/admin');revalidatePath('/student');revalidatePath('/teacher');
+ return {success:true,message:batch?'Batch and official enrollment course updated across the portal.':'Batch assignment removed; the official application course is preserved.'};
+}
 export async function setStudentAccess(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),access=String(form.get('access')||''); if(!['true','false','auto'].includes(access))return {error:'Invalid access setting.'}; const {error}=await supabase.from('profiles').update({allow_class_links:access==='auto'?null:access==='true'}).eq('id',id).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); revalidatePath('/student'); return {success:true}; }
 export async function setStudentStatus(form:FormData) { const {supabase}=await requireRole('admin'); const id=String(form.get('id')||''),status=String(form.get('status')||''); if(!['active','suspended'].includes(status))return {error:'Invalid student status.'}; const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','student'); if(error)return {error:error.message}; revalidatePath('/admin'); return {success:true}; }
 export async function resetUserPassword(form:FormData) {
@@ -209,7 +240,40 @@ export async function resetUserPassword(form:FormData) {
  revalidatePath('/admin');
  return {success:true,message:'Temporary password generated. It is shown once; the account holder must change it at next sign in.',credentials:{email:data.user.email||target.email,password,application_id:null}};
 }
-export async function updateAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||''),name=String(form.get('full_name')||'').trim().slice(0,120),email=String(form.get('email')||'').trim().toLowerCase(),phone=String(form.get('phone')||'').trim().slice(0,40);if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'Enter a valid name and email.'};const admin=createAdminClient();const {data:old}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!old||old.role==='admin')return {error:'That account cannot be edited here.'};const {data:duplicate}=await admin.from('profiles').select('id').eq('email',email).neq('id',id).maybeSingle();if(duplicate)return {error:'That email is already used by another account.'};const {error:authError}=await admin.auth.admin.updateUserById(id,{email,email_confirm:true,user_metadata:{full_name:name}});if(authError)return {error:authError.message};const {error}=await admin.from('profiles').update({full_name:name,email,phone}).eq('id',id);if(error)return {error:error.message};await admin.from('activity_logs').insert({user_id:profile.id,action:'account_updated',meta:{target_user:id}});revalidatePath('/admin');return {success:true}; }
+export async function updateAccount(form:FormData) {
+ const {profile:adminProfile}=await requireRole('admin');
+ const id=String(form.get('id')||''),name=String(form.get('full_name')||'').trim().slice(0,120),email=String(form.get('email')||'').trim().toLowerCase(),phone=String(form.get('phone')||'').trim().slice(0,40),track=String(form.get('track')||'').trim().slice(0,120),course=String(form.get('course')||'').trim().slice(0,120);
+ if(!id||!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'Enter a valid name and email.'};
+ const admin=createAdminClient();
+ const {data:old,error:oldError}=await admin.from('profiles').select('id,role,application_id,full_name,email,phone').eq('id',id).maybeSingle();
+ if(oldError||!old||old.role==='admin')return {error:'That account cannot be edited here.'};
+ const {data:duplicate,error:duplicateError}=await admin.from('profiles').select('id').eq('email',email).neq('id',id).maybeSingle();
+ if(duplicateError)return {error:'Could not verify whether this email is already used.'};
+ if(duplicate)return {error:'That email is already used by another account.'};
+ let enrollment:null|{application_id:string;full_name:string|null;email:string|null;phone:string|null;track:string|null;course:string|null}=null;
+ if(old.role==='student'){
+  if(!old.application_id)return {error:'This student has no official Application ID linked.'};
+  const {data,error}=await admin.from('enrollments').select('application_id,full_name,email,phone,track,course').eq('application_id',old.application_id).maybeSingle();
+  if(error||!data)return {error:'The linked official enrollment could not be found. No profile fields were changed.'};
+  enrollment=data;
+  const {error:enrollmentError}=await admin.from('enrollments').update({full_name:name,email,phone,track,course}).eq('application_id',enrollment.application_id);
+  if(enrollmentError)return {error:'The official enrollment could not be updated. No profile fields were changed.'};
+ }
+ const {error:profileError}=await admin.from('profiles').update({full_name:name,email,phone}).eq('id',id);
+ if(profileError){
+  if(enrollment)await admin.from('enrollments').update({full_name:enrollment.full_name,email:enrollment.email,phone:enrollment.phone,track:enrollment.track,course:enrollment.course}).eq('application_id',enrollment.application_id);
+  return {error:'The profile could not be updated. Previous enrollment details were restored.'};
+ }
+ const {error:authError}=await admin.auth.admin.updateUserById(id,{email,email_confirm:true,user_metadata:{full_name:name}});
+ if(authError){
+  await admin.from('profiles').update({full_name:old.full_name,email:old.email,phone:old.phone}).eq('id',id);
+  if(enrollment)await admin.from('enrollments').update({full_name:enrollment.full_name,email:enrollment.email,phone:enrollment.phone,track:enrollment.track,course:enrollment.course}).eq('application_id',enrollment.application_id);
+  return {error:'Supabase Auth rejected the change. Previous profile and enrollment details were restored.'};
+ }
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'account_updated',meta:{target_user:id,role:old.role,enrollment_synced:Boolean(enrollment)}});
+ revalidatePath('/admin');revalidatePath('/student');revalidatePath('/teacher');
+ return {success:true,message:enrollment?'Profile and linked enrollment details updated everywhere.':'Profile updated successfully.'};
+}
 export async function deleteAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||'');const admin=createAdminClient();const {data:target}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!target||target.role==='admin')return {error:'That account cannot be deleted here.'};const {data:payments}=await admin.from('fee_payments').select('screenshot_path').eq('student_id',id);if(payments?.length)await admin.storage.from('fee-screenshots').remove(payments.map(p=>p.screenshot_path));await admin.from('activity_logs').insert({user_id:profile.id,action:'account_deleted',meta:{target_user:id,role:target.role}});const {error}=await admin.auth.admin.deleteUser(id);if(error)return {error:error.message};revalidatePath('/admin');return {success:true}; }
 export async function setTeacherStatus(form:FormData) { const {supabase}=await requireRole('admin');const id=String(form.get('id')||''),status=String(form.get('status')||'');if(!['active','suspended'].includes(status))return {error:'Invalid teacher status.'};const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','teacher');if(error)return {error:error.message};revalidatePath('/admin');revalidatePath('/teacher');return {success:true}; }
 export async function setAttendanceStatus(form:FormData) {
