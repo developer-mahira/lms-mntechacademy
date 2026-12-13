@@ -31,8 +31,9 @@ In that project’s **SQL Editor**, run migrations 001–006 in order:
 5. `supabase/migrations/005_manual_attendance_status.sql`
 6. `supabase/migrations/006_shared_enrollments.sql`
 7. `supabase/migrations/007_course_sequential_application_ids.sql`
+8. `supabase/migrations/008_backdated_class_attendance.sql`
 
-If earlier migrations have already been applied, run only the pending ones. Keep a database backup before applying production changes. `006_shared_enrollments.sql` creates `public.enrollments`, its owner/admin-only read policy, and `complete_student_registration`. For a fresh project, import/link any old enrollment records after 006, then run 007. On the already populated portal project, run 007 once as the next pending migration. It assigns course/year serial IDs, updates linked profile and Auth metadata IDs together, keeps a private old-to-new audit table, and installs the secure website submission RPC.
+If earlier migrations have already been applied, run only the pending ones. Keep a database backup before applying production changes. `006_shared_enrollments.sql` creates `public.enrollments`, its owner/admin-only read policy, and `complete_student_registration`. For a fresh project, import/link any old enrollment records after 006, then run 007. On the already populated portal project, run 007 once as the next pending migration. It assigns course/year serial IDs, updates linked profile and Auth metadata IDs together, keeps a private old-to-new audit table, and installs the secure website submission RPC. Migration 008 ensures backdated completed classes include students currently assigned to that batch in both the student history and staff attendance report, even if their portal profiles were created later.
 
 ### Move existing enrollment records
 

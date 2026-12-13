@@ -286,9 +286,9 @@ export async function setAttendanceStatus(form:FormData) {
  const admin=createAdminClient();
  const [{data:klass},{data:student}]=await Promise.all([
   admin.from('classes').select('id,batch_id,scheduled_at').eq('id',classId).maybeSingle(),
-  admin.from('profiles').select('id,batch_id,role,created_at').eq('id',studentId).maybeSingle()
+  admin.from('profiles').select('id,batch_id,role').eq('id',studentId).maybeSingle()
  ]);
- if(!klass||!student||student.role!=='student'||student.batch_id!==klass.batch_id||new Date(student.created_at)>new Date(klass.scheduled_at))return {error:'This student is not enrolled in the selected class batch.'};
+ if(!klass||!student||student.role!=='student'||student.batch_id!==klass.batch_id)return {error:'This student is not enrolled in the selected class batch.'};
  if(profile.role==='teacher'){
   const {data:batch}=await admin.from('batches').select('teacher_id').eq('id',klass.batch_id).maybeSingle();
   if(batch?.teacher_id!==profile.id)return {error:'You can only update attendance for your assigned batches.'};
