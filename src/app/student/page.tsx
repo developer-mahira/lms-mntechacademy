@@ -13,7 +13,7 @@ export default async function StudentPage(){
     profile.batch_id?createAdminClient().from('batches').select('id,name,description,monthly_fee').eq('id',profile.batch_id).maybeSingle():Promise.resolve({data:null}),
     supabase.from('fee_payments').select('id,month,amount,status,admin_note,created_at,batch_id').eq('student_id',profile.id).order('month',{ascending:false}),
     supabase.rpc('student_classes'),
-    supabase.rpc('attendance_report',{p_limit:250}).order('scheduled_at',{ascending:false}).limit(250),
+    supabase.rpc('attendance_report',{p_limit:10000}).order('scheduled_at',{ascending:false}).limit(10000),
     profile.application_id?supabase.from('enrollments').select('*').eq('application_id',profile.application_id).maybeSingle():Promise.resolve({data:null,error:null})
   ]);
   const batch=batchQuery.data;
@@ -21,7 +21,9 @@ export default async function StudentPage(){
   const currentFee=fees.find(f=>f.month===month&&f.batch_id===profile.batch_id);
   const allClasses=(classQuery.data||[]) as StudentClass[];
   const classes=allClasses.filter(c=>c.status==='upcoming'||c.status==='live');
+  const completedClasses=allClasses.filter(c=>c.status==='completed').sort((a,b)=>new Date(b.scheduled_at).getTime()-new Date(a.scheduled_at).getTime());
   const attendance=(attendanceReportQuery.data||[]) as AttendanceReportRow[];
+  const attendanceByClass=new Map(attendance.map(row=>[row.class_id,row]));
   const enrollment=enrollmentQuery.data;
   const enrollmentGroups:[string,[string,string][]][]=[
     ['Application',[['Application ID',enrollment?.application_id],['Status',enrollment?.status],['Submitted',enrollment?.submitted_at?new Date(enrollment.submitted_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'}):null]]],
@@ -52,7 +54,7 @@ export default async function StudentPage(){
     <section id="classes"><Panel title="Upcoming & live classes" meta="Meeting links unlock after fee approval"><div className="class-list">
       {classes.map(c=>{const unlocked=linkAllowed&&profile.status==='active';const lockMessage=profile.allow_class_links===false?'Class link disabled by academy admin':'Fee pending / not approved — Class link locked';return <article className="class-card" key={c.id}><span className={`badge ${c.status}`}>{c.status}</span><h3>{c.title}</h3><p>{new Date(c.scheduled_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'})}</p><p>{batch?.name}</p>{unlocked?<form method="post" action={`/api/classes/${c.id}/join`}><button className="button primary">Join class <span>↗</span></button></form>:<div className="button locked">{lockMessage}</div>}</article>})}
       {!classes.length&&<Empty>No upcoming classes are scheduled.</Empty>}
-    </div></Panel></section>
+    </div><h3 className="subheading">Completed classes</h3><div className="class-list">{completedClasses.map(c=>{const record=attendanceByClass.get(c.id);const status=record?.attendance_status;return <article className="class-card" key={c.id}><span className={`badge ${status||'completed'}`}>{status||'Attendance pending'}</span><h3>{c.title}</h3><p>{new Date(c.scheduled_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'})}</p><p>{batch?.name}</p>{status==='present'&&record?.joined_at&&<p className="muted">Joined {new Date(record.joined_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'})}</p>}</article>})}{!completedClasses.length&&<Empty>No completed classes yet.</Empty>}</div></Panel></section>
     <section id="fees"><Panel title="Submit a fee payment" meta="JPG, PNG or WEBP · Up to 10 MB"><PaymentUpload defaultMonth={month}/><h3 className="subheading">Payment history</h3><div className="table-wrap"><table><thead><tr><th>Month</th><th>Amount</th><th>Status</th><th>Admin note</th><th>Submitted</th></tr></thead><tbody>{fees.map(f=><tr key={f.id}><td>{f.month}</td><td>PKR {Number(f.amount).toLocaleString()}</td><td><span className={`badge ${f.status}`}>{f.status}</span></td><td>{f.admin_note||'—'}</td><td>{new Date(f.created_at).toLocaleDateString()}</td></tr>)}</tbody></table>{!fees.length&&<Empty>No payments submitted yet.</Empty>}</div></Panel></section>
     <section id="attendance"><Panel title="My attendance" meta={`${attendancePercent}% attendance`}><div className="table-wrap"><table><thead><tr><th>Class</th><th>Class date</th><th>Status</th><th>Joined at</th></tr></thead><tbody>{attendance.map(a=><tr key={a.class_id}><td>{a.class_title}</td><td>{new Date(a.scheduled_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'})}</td><td><span className={`badge ${a.attendance_status}`}>{a.attendance_status}</span></td><td>{a.joined_at?new Date(a.joined_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'}):'—'}</td></tr>)}</tbody></table>{attendanceReportQuery.error?<p className="alert error">Attendance report is unavailable. Please ensure database migration 004_attendance_report.sql has been applied.</p>:!attendance.length&&<Empty>Your completed class attendance will appear here.</Empty>}</div></Panel></section>
   </Dashboard>;

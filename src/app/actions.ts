@@ -277,7 +277,10 @@ export async function updateAccount(form:FormData) {
 export async function deleteAccount(form:FormData) { const {profile}=await requireRole('admin');const id=String(form.get('id')||'');const admin=createAdminClient();const {data:target}=await admin.from('profiles').select('role').eq('id',id).maybeSingle();if(!target||target.role==='admin')return {error:'That account cannot be deleted here.'};const {data:payments}=await admin.from('fee_payments').select('screenshot_path').eq('student_id',id);if(payments?.length)await admin.storage.from('fee-screenshots').remove(payments.map(p=>p.screenshot_path));await admin.from('activity_logs').insert({user_id:profile.id,action:'account_deleted',meta:{target_user:id,role:target.role}});const {error}=await admin.auth.admin.deleteUser(id);if(error)return {error:error.message};revalidatePath('/admin');return {success:true}; }
 export async function setTeacherStatus(form:FormData) { const {supabase}=await requireRole('admin');const id=String(form.get('id')||''),status=String(form.get('status')||'');if(!['active','suspended'].includes(status))return {error:'Invalid teacher status.'};const {error}=await supabase.from('profiles').update({status}).eq('id',id).eq('role','teacher');if(error)return {error:error.message};revalidatePath('/admin');revalidatePath('/teacher');return {success:true}; }
 export async function setAttendanceStatus(form:FormData) {
- const {profile}=await requireRole('admin');
+ const result=await getProfile();
+ if(!result||!['admin','teacher'].includes(result.profile.role))return {error:'Only an administrator or the assigned teacher can update attendance.'};
+ const {profile}=result;
+ if(profile.force_password_change)redirect('/change-password');
  const classId=String(form.get('class_id')||''),studentId=String(form.get('student_id')||''),status=String(form.get('status')||'');
  if(!classId||!studentId||!['present','absent'].includes(status))return {error:'Choose a valid attendance status.'};
  const admin=createAdminClient();
@@ -286,6 +289,10 @@ export async function setAttendanceStatus(form:FormData) {
   admin.from('profiles').select('id,batch_id,role,created_at').eq('id',studentId).maybeSingle()
  ]);
  if(!klass||!student||student.role!=='student'||student.batch_id!==klass.batch_id||new Date(student.created_at)>new Date(klass.scheduled_at))return {error:'This student is not enrolled in the selected class batch.'};
+ if(profile.role==='teacher'){
+  const {data:batch}=await admin.from('batches').select('teacher_id').eq('id',klass.batch_id).maybeSingle();
+  if(batch?.teacher_id!==profile.id)return {error:'You can only update attendance for your assigned batches.'};
+ }
  const {error}=await admin.from('attendance').upsert({class_id:classId,student_id:studentId,attendance_status:status,joined_at:status==='present'?new Date().toISOString():klass.scheduled_at},{onConflict:'class_id,student_id'});
  if(error)return {error:error.message};
  await admin.from('activity_logs').insert({user_id:profile.id,action:'attendance_corrected',meta:{class_id:classId,student_id:studentId,status}});
