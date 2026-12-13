@@ -842,6 +842,18 @@ button:disabled,
   display: none;
 }
 
+.main-content[data-role='admin'][data-section='overview'] > #batches,
+.main-content[data-role='admin'][data-section='overview'] > #students,
+.main-content[data-role='admin'][data-section='overview'] > #teachers,
+.main-content[data-role='admin'][data-section='overview'] > #fees,
+.main-content[data-role='admin'][data-section='overview'] > #classes,
+.main-content[data-role='admin'][data-section='overview'] > #activity,
+.main-content[data-role='admin'][data-section='overview'] > #attendance,
+.main-content[data-role='admin'][data-section='overview'] > #teacher-accounts,
+.main-content[data-role='admin'][data-section='overview'] > #administrators {
+  display: none;
+}
+
 .main-content[data-section='batches'] > #batches,
 .main-content[data-section='students'] > #students,
 .main-content[data-section='teachers'] > #teachers,
