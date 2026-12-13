@@ -835,6 +835,13 @@ button:disabled,
   display: none;
 }
 
+.main-content[data-role='student'][data-section='overview'] > #classes,
+.main-content[data-role='student'][data-section='overview'] > #attendance,
+.main-content[data-role='teacher'][data-section='overview'] > #classes,
+.main-content[data-role='teacher'][data-section='overview'] > #attendance {
+  display: none;
+}
+
 .main-content[data-section='batches'] > #batches,
 .main-content[data-section='students'] > #students,
 .main-content[data-section='teachers'] > #teachers,
