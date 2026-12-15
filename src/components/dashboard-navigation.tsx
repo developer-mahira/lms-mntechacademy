@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type MouseEvent } from 'react';
 import {
-  Activity, BookOpen, CalendarDays, ClipboardCheck, CreditCard, GraduationCap,
+  Activity, BookOpen, CalendarDays, ClipboardCheck, ClipboardList, CreditCard, GraduationCap,
   Home, Layers3, Menu, Moon, ShieldCheck, Sun, UserPlus, UserRound, Users, X,
 } from 'lucide-react';
 
@@ -18,6 +18,7 @@ const icons = {
   classes: CalendarDays,
   activity: Activity,
   attendance: ClipboardCheck,
+  enrollments: ClipboardList,
   profile: UserRound,
 } as const;
 

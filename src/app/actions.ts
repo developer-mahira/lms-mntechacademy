@@ -398,3 +398,52 @@ export async function changePassword(form:FormData) {
  await admin.from('activity_logs').insert({user_id:result.profile.id,action:'password_changed',meta:{}});
  return {success:true,message:'Password changed successfully.',redirectTo:`/${result.profile.role}`};
 }
+
+export async function saveAcademyCourse(form:FormData) {
+ const {profile:adminProfile}=await requireRole('admin');
+ const admin=createAdminClient();
+ const submittedId=String(form.get('id')||'').trim(),id=submittedId||String(form.get('title')||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+ const title=String(form.get('title')||'').trim().slice(0,120),courseCode=String(form.get('course_code')||'').trim().toUpperCase();
+ const category=String(form.get('category')||'').trim().slice(0,60),duration=String(form.get('duration')||'').trim().slice(0,40);
+ const visual=String(form.get('visual')||'✦').trim().slice(0,12),shortTitle=String(form.get('short_title')||title).trim().slice(0,60);
+ const shortDescription=String(form.get('short_description')||'').trim().slice(0,280),suitableFor=String(form.get('suitable_for')||'').trim().slice(0,280),outcome=String(form.get('outcome')||'').trim().slice(0,500);
+ const list=(value:FormDataEntryValue|null,limit:number)=>String(value||'').split(',').map(item=>item.trim().slice(0,80)).filter(Boolean).slice(0,limit);
+ if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)||!title||!category||!duration||!shortDescription)return {error:'Enter a course name, category, duration, and short description.'};
+ if(!/^[A-Z0-9]{2,4}$/.test(courseCode))return {error:'Use a unique 2–4 character course ID code, such as FE or PY.'};
+ const {data:existing,error:existingError}=await admin.from('academy_courses').select('course_code,modules,sort_order').eq('id',id).maybeSingle();
+ if(existingError)return {error:'Course catalog is unavailable. Apply migration 009_managed_academy_courses.sql first.'};
+ if(!submittedId&&existing)return {error:'A course with this name already exists. Edit the existing course instead.'};
+ const {data:duplicate,error:duplicateError}=await admin.from('academy_courses').select('id').eq('course_code',courseCode).neq('id',id).maybeSingle();
+ if(duplicateError)return {error:'Could not check whether this course ID code is already in use.'};
+ if(duplicate)return {error:'That course ID code is already in use. Choose another code.'};
+ const course={id,course_code:courseCode,title,short_title:shortTitle,duration,category,visual,short_description:shortDescription,suitable_for:suitableFor,skills:list(form.get('skills'),12),technologies:list(form.get('technologies'),12),outcome,modules:existing?.modules||[],admissions_open:['on','true'].includes(String(form.get('admissions_open')||'')),is_active:['on','true'].includes(String(form.get('is_active')||'')),sort_order:existing?.sort_order??1000,updated_at:new Date().toISOString()};
+ const {error}=await admin.from('academy_courses').upsert(course,{onConflict:'id'});
+ if(error)return {error:'Could not save this course. Check the course ID, code, and required fields.'};
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:existing?'academy_course_updated':'academy_course_created',meta:{course_id:id,title,admissions_open:course.admissions_open,is_active:course.is_active}});
+ revalidatePath('/admin');
+ return {success:true,message:existing?'Course details updated on the academy website.':'Course added to the academy website and enrollment form.'};
+}
+
+export async function setAcademyCourseAdmission(form:FormData) {
+ const {profile:adminProfile}=await requireRole('admin');
+ const id=String(form.get('id')||''),open=String(form.get('open')||'')==='true';
+ if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))return {error:'Choose a valid course.'};
+ const admin=createAdminClient();
+ const {data,error}=await admin.from('academy_courses').update({admissions_open:open,updated_at:new Date().toISOString()}).eq('id',id).select('title').maybeSingle();
+ if(error||!data)return {error:'Could not update the course admission status. Apply migration 009 if needed.'};
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'academy_admission_status_changed',meta:{course_id:id,title:data.title,admissions_open:open}});
+ revalidatePath('/admin');
+ return {success:true,message:`Admissions ${open?'opened':'closed'} for ${data.title}.`};
+}
+
+export async function archiveAcademyCourse(form:FormData) {
+ const {profile:adminProfile}=await requireRole('admin');
+ const id=String(form.get('id')||'');
+ if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))return {error:'Choose a valid course.'};
+ const admin=createAdminClient();
+ const {data,error}=await admin.from('academy_courses').update({is_active:false,admissions_open:false,updated_at:new Date().toISOString()}).eq('id',id).select('title').maybeSingle();
+ if(error||!data)return {error:'Could not remove this course from the public catalog.'};
+ await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'academy_course_archived',meta:{course_id:id,title:data.title}});
+ revalidatePath('/admin');
+ return {success:true,message:`${data.title} was removed from the public cards and enrollment dropdown. Past applications are retained.`};
+}
