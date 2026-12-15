@@ -7,6 +7,7 @@ import { getProfile, requireRole } from '@/lib/auth';
 import { classSchema } from '@/lib/validation';
 import { studentLoginSchema,staffLoginSchema,studentSignupSchema,studentPasswordResetSchema } from '@/lib/validation';
 import { hasSupabaseConfig } from '@/lib/supabase/config';
+import { normalizeEnrollmentFormConfig } from '@/lib/enrollment-form-default';
 
 export async function loginStudent(form: FormData) {
   if(!hasSupabaseConfig())redirect('/login?error=setup');
@@ -446,4 +447,23 @@ export async function archiveAcademyCourse(form:FormData) {
  await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'academy_course_archived',meta:{course_id:id,title:data.title}});
  revalidatePath('/admin');
  return {success:true,message:`${data.title} was removed from the public cards and enrollment dropdown. Past applications are retained.`};
+}
+
+export async function saveEnrollmentFormConfig(form:FormData) {
+ const {profile}=await requireRole('admin');
+ const raw=String(form.get('config')||'');
+ if(raw.length>60000)return {error:'The form configuration is too large. Remove some options or questions.'};
+ let parsed:unknown;try{parsed=JSON.parse(raw)}catch{return {error:'The form configuration could not be read. Review your changes and try again.'};}
+ const config=normalizeEnrollmentFormConfig(parsed);
+ const fields=config.sections.flatMap(section=>section.fields);
+ if(!fields.some(field=>field.id==='course'&&field.type==='select'))return {error:'Keep the required course selector in the enrollment form.'};
+ for(const requiredId of ['accurate','policies','falseInfo','privacy'])if(!fields.some(field=>field.id===requiredId&&field.type==='checkbox'&&field.required))return {error:'Keep all four required declaration checkboxes so applications continue to record consent.'};
+ if(fields.some(field=>field.type==='select'&&!field.options.length&&field.id!=='course'))return {error:'Every dropdown needs at least one option.'};
+ if(fields.some(field=>!field.label.trim()))return {error:'Every question needs a label.'};
+ const admin=createAdminClient();
+ const {error}=await admin.from('academy_enrollment_form_config').upsert({id:'public',config,updated_by:profile.id,updated_at:new Date().toISOString()},{onConflict:'id'});
+ if(error)return {error:'Could not publish the enrollment form. Apply migration 010_admin_editable_enrollment_form.sql first.'};
+ await admin.from('activity_logs').insert({user_id:profile.id,action:'enrollment_form_updated',meta:{section_count:config.sections.length,question_count:fields.length}});
+ revalidatePath('/admin');
+ return {success:true,message:'Enrollment form published to the academy website.'};
 }

@@ -844,7 +844,9 @@ button:disabled,
 
 .main-content[data-role='admin'][data-section='overview'] > #batches,
 .main-content[data-role='admin'][data-section='overview'] > #students,
+.main-content[data-role='admin'][data-section='overview'] > #courses,
 .main-content[data-role='admin'][data-section='overview'] > #enrollments,
+.main-content[data-role='admin'][data-section='overview'] > #enrollment-form,
 .main-content[data-role='admin'][data-section='overview'] > #teachers,
 .main-content[data-role='admin'][data-section='overview'] > #fees,
 .main-content[data-role='admin'][data-section='overview'] > #classes,
@@ -857,7 +859,9 @@ button:disabled,
 
 .main-content[data-section='batches'] > #batches,
 .main-content[data-section='students'] > #students,
+.main-content[data-section='courses'] > #courses,
 .main-content[data-section='enrollments'] > #enrollments,
+.main-content[data-section='enrollment-form'] > #enrollment-form,
 .main-content[data-section='teachers'] > #teachers,
 .main-content[data-section='teacher-accounts'] > #teacher-accounts,
 .main-content[data-section='administrators'] > #administrators,
@@ -868,6 +872,19 @@ button:disabled,
 .main-content[data-section='profile'] > #profile {
   display: block;
 }
+
+.form-config-editor { display:grid; gap:18px; }
+.form-config-section { padding:18px; border:1px solid var(--line); border-radius:14px; background:var(--surface-soft); }
+.form-config-field { margin-top:14px; padding:14px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+.form-config-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:14px; }
+.form-config-actions form { margin:0; }
+.form-config-field .check-row { display:flex; align-items:center; gap:8px; }
+.form-config-field .check-row input { width:auto; }
+.custom-enrollment-answers { margin-top:16px; padding:14px; border-radius:12px; background:var(--surface-soft); }
+.custom-enrollment-answers h3 { margin:0 0 10px; font-size:15px; }
+.custom-enrollment-answers dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:0; }
+.custom-enrollment-answers dt { color:var(--muted); font-size:12px; }
+.custom-enrollment-answers dd { margin:2px 0 0; overflow-wrap:anywhere; }
 
 .topline {
   display: flex;
