@@ -1453,6 +1453,86 @@ details[open] {
   border-radius: 10px;
 }
 
+.attendance-batch-list {
+  display: grid;
+  gap: 12px;
+}
+
+details.attendance-batch {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+details.attendance-batch[open] {
+  padding: 0;
+  background: var(--surface);
+}
+
+details.attendance-batch > summary.attendance-batch-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 16px 18px;
+  color: var(--ink);
+  list-style: none;
+}
+
+details.attendance-batch > summary.attendance-batch-summary::-webkit-details-marker {
+  display: none;
+}
+
+.attendance-batch-summary::after {
+  content: '＋';
+  color: var(--gold-strong);
+  font-size: 20px;
+}
+
+.attendance-batch[open] .attendance-batch-summary::after {
+  content: '−';
+}
+
+.attendance-batch-name {
+  font-weight: 700;
+}
+
+.attendance-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.attendance-counts > span {
+  padding: 5px 9px;
+  background: var(--surface-soft);
+  border-radius: 999px;
+}
+
+.attendance-counts .attendance-present-count {
+  color: var(--success-ink);
+  background: var(--success-bg);
+}
+
+.attendance-counts .attendance-absent-count {
+  color: var(--error-ink);
+  background: var(--error-bg);
+}
+
+.attendance-batch .table-wrap {
+  padding: 0 14px 14px;
+}
+
 .fee-filters {
   display: flex;
   align-items: flex-end;

@@ -1,6 +1,7 @@
 import { requireRole } from '@/lib/auth';
-import { saveClass, deleteClass, setAttendanceStatus } from '@/app/actions';
+import { saveClass, deleteClass } from '@/app/actions';
 import { ActionForm } from '@/components/action-form';
+import { AttendanceByBatch } from '@/components/attendance-by-batch';
 import { academyDateTimeInput, formatAcademyDateTime } from '@/lib/dates';
 import type { AttendanceReportRow } from '@/lib/attendance';
 import { Dashboard, Empty, PageHeader, Panel, Stat } from '@/components/dashboard';
@@ -108,22 +109,9 @@ export default async function TeacherPage() {
         </Panel>
       </section>
 
-      <section id="attendance">
-        <Panel title="Class attendance" meta="Present and absent · assigned batches">
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Student</th><th>Class</th><th>Batch</th><th>Scheduled</th><th>Status</th><th>Joined at</th><th>Update</th></tr></thead>
-              <tbody>{attRows.map((row) => (
-                <tr key={`${row.class_id}:${row.student_id}`}>
-                  <td>{row.student_name}</td><td>{row.class_title}</td><td>{row.batch_name}</td><td>{formatAcademyDateTime(row.scheduled_at)}</td>
-                  <td><span className={`badge ${row.attendance_status}`}>{row.attendance_status}</span></td>
-                  <td>{row.joined_at ? formatAcademyDateTime(row.joined_at) : '—'}</td>
-                  <td><ActionForm action={setAttendanceStatus} submitLabel="Update" compact><input type="hidden" name="class_id" value={row.class_id} /><input type="hidden" name="student_id" value={row.student_id} /><select name="status" defaultValue={row.attendance_status}><option value="present">Present</option><option value="absent">Absent</option></select></ActionForm></td>
-                </tr>
-              ))}</tbody>
-            </table>
-            {attendance.error ? <p className="alert error">Attendance report is unavailable. Please ensure migration 004_attendance_report.sql has been applied.</p> : !attRows.length && <Empty>Attendance will appear when a class is completed.</Empty>}
-          </div>
+            <section id="attendance">
+        <Panel title="Class attendance" meta="Present and absent · by assigned batch">
+          <AttendanceByBatch batches={batchRows} rows={attRows} error={Boolean(attendance.error)} />
         </Panel>
       </section>
 
