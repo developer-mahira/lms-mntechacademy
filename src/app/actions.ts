@@ -197,20 +197,20 @@ export async function assignStudentBatch(form:FormData) {
   if(error||!data||!data.is_active)return {error:'Choose an active batch.'};
   batch={id:data.id,name:data.name};
  }
- let enrollment:null|{application_id:string;track:string|null;course:string|null;batch:string|null}=null;
+ let enrollment:null|{application_id:string;course:string|null;batch:string|null}=null;
  if(student.application_id){
-  const {data,error}=await admin.from('enrollments').select('application_id,track,course,batch').eq('application_id',student.application_id).maybeSingle();
+  const {data,error}=await admin.from('enrollments').select('application_id,course,batch').eq('application_id',student.application_id).maybeSingle();
   if(error)return {error:'Could not load the linked enrollment. No batch information was changed.'};
   if(!data)return {error:'No official enrollment is linked to this student. No batch information was changed.'};
   enrollment=data;
  }
  if(batch&&enrollment){
-  const {error}=await admin.from('enrollments').update({track:batch.name,course:batch.name,batch:batch.name}).eq('application_id',enrollment.application_id);
+  const {error}=await admin.from('enrollments').update({course:batch.name,batch:batch.name}).eq('application_id',enrollment.application_id);
   if(error)return {error:'The official enrollment course could not be updated. The student batch was not changed.'};
  }
  const {error:profileError}=await admin.from('profiles').update({batch_id:batch?.id||null}).eq('id',studentId).eq('role','student');
  if(profileError){
-  if(batch&&enrollment)await admin.from('enrollments').update({track:enrollment.track,course:enrollment.course,batch:enrollment.batch}).eq('application_id',enrollment.application_id);
+  if(batch&&enrollment)await admin.from('enrollments').update({course:enrollment.course,batch:enrollment.batch}).eq('application_id',enrollment.application_id);
   return {error:'The student batch could not be updated. The previous enrollment course was restored.'};
  }
  await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'student_batch_assigned',meta:{student_id:studentId,previous_batch_id:student.batch_id,batch_id:batch?.id||null,enrollment_synced:Boolean(batch&&enrollment)}});
@@ -242,7 +242,7 @@ export async function resetUserPassword(form:FormData) {
 }
 export async function updateAccount(form:FormData) {
  const {profile:adminProfile}=await requireRole('admin');
- const id=String(form.get('id')||''),name=String(form.get('full_name')||'').trim().slice(0,120),email=String(form.get('email')||'').trim().toLowerCase(),phone=String(form.get('phone')||'').trim().slice(0,40),track=String(form.get('track')||'').trim().slice(0,120),course=String(form.get('course')||'').trim().slice(0,120);
+ const id=String(form.get('id')||''),name=String(form.get('full_name')||'').trim().slice(0,120),email=String(form.get('email')||'').trim().toLowerCase(),phone=String(form.get('phone')||'').trim().slice(0,40),course=String(form.get('course')||'').trim().slice(0,120);
  if(!id||!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'Enter a valid name and email.'};
  const admin=createAdminClient();
  const {data:old,error:oldError}=await admin.from('profiles').select('id,role,application_id,full_name,email,phone').eq('id',id).maybeSingle();
@@ -250,24 +250,24 @@ export async function updateAccount(form:FormData) {
  const {data:duplicate,error:duplicateError}=await admin.from('profiles').select('id').eq('email',email).neq('id',id).maybeSingle();
  if(duplicateError)return {error:'Could not verify whether this email is already used.'};
  if(duplicate)return {error:'That email is already used by another account.'};
- let enrollment:null|{application_id:string;full_name:string|null;email:string|null;phone:string|null;track:string|null;course:string|null}=null;
+ let enrollment:null|{application_id:string;full_name:string|null;email:string|null;phone:string|null;course:string|null}=null;
  if(old.role==='student'){
   if(!old.application_id)return {error:'This student has no official Application ID linked.'};
-  const {data,error}=await admin.from('enrollments').select('application_id,full_name,email,phone,track,course').eq('application_id',old.application_id).maybeSingle();
+  const {data,error}=await admin.from('enrollments').select('application_id,full_name,email,phone,course').eq('application_id',old.application_id).maybeSingle();
   if(error||!data)return {error:'The linked official enrollment could not be found. No profile fields were changed.'};
   enrollment=data;
-  const {error:enrollmentError}=await admin.from('enrollments').update({full_name:name,email,phone,track,course}).eq('application_id',enrollment.application_id);
+  const {error:enrollmentError}=await admin.from('enrollments').update({full_name:name,email,phone,course}).eq('application_id',enrollment.application_id);
   if(enrollmentError)return {error:'The official enrollment could not be updated. No profile fields were changed.'};
  }
  const {error:profileError}=await admin.from('profiles').update({full_name:name,email,phone}).eq('id',id);
  if(profileError){
-  if(enrollment)await admin.from('enrollments').update({full_name:enrollment.full_name,email:enrollment.email,phone:enrollment.phone,track:enrollment.track,course:enrollment.course}).eq('application_id',enrollment.application_id);
+  if(enrollment)await admin.from('enrollments').update({full_name:enrollment.full_name,email:enrollment.email,phone:enrollment.phone,course:enrollment.course}).eq('application_id',enrollment.application_id);
   return {error:'The profile could not be updated. Previous enrollment details were restored.'};
  }
  const {error:authError}=await admin.auth.admin.updateUserById(id,{email,email_confirm:true,user_metadata:{full_name:name}});
  if(authError){
   await admin.from('profiles').update({full_name:old.full_name,email:old.email,phone:old.phone}).eq('id',id);
-  if(enrollment)await admin.from('enrollments').update({full_name:enrollment.full_name,email:enrollment.email,phone:enrollment.phone,track:enrollment.track,course:enrollment.course}).eq('application_id',enrollment.application_id);
+  if(enrollment)await admin.from('enrollments').update({full_name:enrollment.full_name,email:enrollment.email,phone:enrollment.phone,course:enrollment.course}).eq('application_id',enrollment.application_id);
   return {error:'Supabase Auth rejected the change. Previous profile and enrollment details were restored.'};
  }
  await admin.from('activity_logs').insert({user_id:adminProfile.id,action:'account_updated',meta:{target_user:id,role:old.role,enrollment_synced:Boolean(enrollment)}});

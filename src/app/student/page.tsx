@@ -27,10 +27,10 @@ export default async function StudentPage(){
   const enrollment=enrollmentQuery.data;
   const enrollmentGroups:[string,[string,string][]][]=[
     ['Application',[['Application ID',enrollment?.application_id],['Status',enrollment?.status],['Submitted',enrollment?.submitted_at?new Date(enrollment.submitted_at).toLocaleString('en-PK',{timeZone:'Asia/Karachi'}):null]]],
-    ['Course & enrollment',[['Track',enrollment?.track],['Course',enrollment?.course],['Requested batch',enrollment?.batch],['Schedule',enrollment?.schedule],['Learning mode',enrollment?.mode],['Application city',enrollment?.city],['Referral',enrollment?.referral]]],
+    ['Course & enrollment',[['Course',enrollment?.course],['Requested batch',enrollment?.batch],['Schedule',enrollment?.schedule],['Learning mode',enrollment?.mode],['Referral',enrollment?.referral]]],
     ['Personal details',[['Full name',enrollment?.full_name],['Guardian name',enrollment?.guardian_name],['Date of birth',enrollment?.date_of_birth],['Gender',enrollment?.gender],['Email',enrollment?.email],['Phone',enrollment?.phone],['WhatsApp',enrollment?.whatsapp],['City',enrollment?.personal_city],['Address',enrollment?.address]]],
     ['Education',[['Qualification',enrollment?.qualification],['Institution',enrollment?.institution],['Field of study',enrollment?.field_of_study],['Completion year',enrollment?.completion_year],['Current status',enrollment?.student_status]]],
-    ['Technical background',[['Computer proficiency',enrollment?.computer_proficiency],['Programming experience',enrollment?.programming_experience],['Technologies',enrollment?.technologies],['Previous experience',enrollment?.previous_experience],['Laptop/computer',enrollment?.has_laptop],['Internet access',enrollment?.internet_availability],['Previous course',enrollment?.previous_course],['Previous course details',enrollment?.previous_course_details]]],
+    ['Technical background',[['Computer proficiency',enrollment?.computer_proficiency],['Programming experience',enrollment?.programming_experience],['Technologies',enrollment?.technologies],['Laptop/computer',enrollment?.has_laptop],['Internet access',enrollment?.internet_availability]]],
     ['Learning goals',[['Reason for joining',enrollment?.reason_for_joining],['Expected outcome',enrollment?.expected_outcome],['Career goal',enrollment?.career_goal],['Weekly commitment',enrollment?.weekly_commitment]]],
     ['Emergency contact',[['Name',enrollment?.emergency_name],['Relationship',enrollment?.emergency_relationship],['Phone',enrollment?.emergency_phone]]],
   ];
